@@ -2,15 +2,10 @@ ModAssetsModule = ModAssetsModule or BeardLib:ModuleClass("AssetUpdates", Module
 ModAssetsModule._default_version_file = "version.txt"
 ModAssetsModule._providers = {}
 ModAssetsModule._loose = true
+BeardLib:RegisterModule("AutoUpdates", ModAssetsModule)
 
 --Load the providers
-local providers_dir = BeardLib.config.classes_dir.."/Providers/"
-local providers = FileIO:GetFiles(providers_dir)
-if providers then
-    for _, provider in pairs(providers) do
-        dofile(providers_dir..provider)
-    end
-end
+dofile(BeardLib.config.classes_dir.."Providers.lua")
 
 function ModAssetsModule:Load()
     self.config = self._config
@@ -65,8 +60,6 @@ function ModAssetsModule:Load()
 		self.version_file = Path:Combine(self.install_directory, self.folder_names[1], self._default_version_file)
 	end
 
-    self.version = 0
-
     self._update_manager_id = self._mod.ModPath .."-".. self._name
 
     local download_url = self.config.download_url or (self.config.custom_provider and self.config.custom_provider.download_url) or nil
@@ -100,21 +93,25 @@ function ModAssetsModule:RegisterAutoUpdateCheckHook()
 end
 
 function ModAssetsModule:RetrieveCurrentVersion()
+    local version
     if self.version_file and FileIO:Exists(self.version_file) then
-        local version = FileIO:ReadFrom(self.version_file)
-        if version then
-            self.version = version
-        end
+        version = FileIO:ReadFrom(self.version_file)
     elseif self.config.version then
-        self.version = self.config.version
+        version = self.config.version
     end
-    if tonumber(self.version) then -- has to be here, xml seems to fuckup numbers.
-        self.version = math.round_with_precision(tonumber(self.version), 4)
+    if tonumber(version) then -- has to be here, xml seems to fuckup numbers.
+        version = math.round_with_precision(tonumber(version), 4)
+    end
+
+    if self.config.semantic_version then
+        self.version = Version:new(version)
+    else
+        self.version = version
     end
 end
 
 function ModAssetsModule:CheckVersion(force)
-    if not force and self._mod:GetSettings("IgnoreUpdates") == true then
+    if not force and self._mod:GetSetting("IgnoreUpdates") == true then
         return
     end
 
@@ -143,20 +140,29 @@ function ModAssetsModule:_CheckVersion(force)
         return
     end
     local version_url = ModCore:GetRealFilePath(self.provider.version_api_url, self)
-    local loc = managers.localization
-    dohttpreq(version_url, function(data, id)
-        if data and (not self.provider.version_is_number or tonumber(data)) and tostring(data):len() <= 64 then --Limiting versions to 64 characters so errors won't show as versions
-            local version_check = not self.config.version_is_number or ((tonumber(self.version) and tonumber(data)) and tonumber(self.version) < tonumber(data))
-            if version_check then
-                self._new_version = data
-                if self._new_version and tostring(self._new_version) ~= tostring(self.version) then
-                    self:PrepareForUpdate()
-                elseif force then
-                    self:ShowNoChangePrompt()
-                end
-            end
+    dohttpreq(version_url, function(data, id, request_info)
+        if not request_info.querySucceeded or self.provider.version_is_number and not tonumber(data) then
+            self:Err("Unable to parse version of mod %s. Provider %s, Id: %s", self._mod.Name, self.config.provider, self.id)
+            return
+        end
+
+        local is_new_version = false
+        local current_version_number = tonumber(self.version)
+        local new_version_number = tonumber(data)
+        if self.config.semantic_version then
+            self._new_version = Version:new(data)
+            is_new_version = self._new_version > self.version
+        elseif current_version_number then -- if both versions can be converted into a number, compare numbers
+            is_new_version = current_version_number < new_version_number
         else
-            self:Err("Unable to parse string '%s' as a version number", data)
+            is_new_version = tostring(self.version) ~= tostring(data)
+        end
+
+        if is_new_version then
+            self._new_version = data
+            self:PrepareForUpdate()
+        elseif force then
+            self:ShowNoChangePrompt()
         end
     end)
 end
@@ -188,9 +194,9 @@ function ModAssetsModule:DownloadFailed()
 end
 
 function ModAssetsModule:ViewMod()
-    local url = ModCore:GetRealFilePath(self.provider.page_url, self)
-    if Steam:overlay_enabled() then
-		Steam:overlay_activate("url", url)
+	local url = ModCore:GetRealFilePath(self.provider.page_url, self)
+	if managers.network and managers.network.account and managers.network.account:is_overlay_enabled() then
+		managers.network.account:overlay_activate("url", url)
 	else
 		os.execute("cmd /c start " .. url)
 	end
@@ -202,7 +208,7 @@ function ModAssetsModule:_DownloadAssets(data)
     dohttpreq(download_url, ClassClbk(self, "StoreDownloadedAssets"), self._mod and ClassClbk(BeardLib.Menus.Mods, "SetModProgress", self) or nil)
 end
 
-function ModAssetsModule:StoreDownloadedAssets(data, id)
+function ModAssetsModule:StoreDownloadedAssets(data, id, request_info)
     local config = self.config
     local mods_menu = BeardLib.Menus.Mods
     local coroutine = mods_menu._menu._ws:panel():panel({})
@@ -217,7 +223,7 @@ function ModAssetsModule:StoreDownloadedAssets(data, id)
 
         BeardLib:log("[INFO] Finished downloading assets")
 
-        if string.is_nil_or_empty(data) then
+        if not request_info.querySucceeded or string.is_nil_or_empty(data) then
             BeardLib:log("[ERROR] Assets download failed, received data was invalid")
             if config.failed then
                 config.failed()
@@ -309,12 +315,16 @@ function ModAssetsModule:StoreDownloadedAssets(data, id)
         if alive(coroutine) then
             coroutine:parnet():remove(coroutine)
         end
+
+        if self.id then
+            Global.beardlib_checked_updates[self.id] = nil --check again later for hotfixes.
+        end
     end)
 end
 
 DownloadCustomMap = DownloadCustomMap or class(ModAssetsModule)
 function DownloadCustomMap:init()
-    self.config = {custom_install_directory = BeardLib.Frameworks.Map._directory, dont_delete = true}
+    self.config = {custom_install_directory = BeardLib.Frameworks.Base._directory, dont_delete = true}
 end
 
 function DownloadCustomMap:DownloadFailed()

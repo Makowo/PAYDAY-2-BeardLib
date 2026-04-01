@@ -150,7 +150,7 @@ function BeardLibSoundManager:ComparePrefixes(data, sound_id, prefixes)
 	if data.id == sound_id then
 		if data.prefixes and prefixes then
 			if data.prefixes_strict then
-				return table.contains_all(data.prefixes, prefixes)
+				return table.contains_all(prefixes, data.prefixes)
 			else
 				return table.contains_any(data.prefixes, prefixes)
 			end
@@ -278,6 +278,9 @@ end
 
 function BeardLibSoundManager:Close()
 	if not self:IsClosed() then
+		for _, source in pairs(self.sources) do
+			source:close()
+		end
 		for _, buffer in pairs(self.buffers) do
 			if buffer.close then
 				buffer:close(not not buffer.data.unload)

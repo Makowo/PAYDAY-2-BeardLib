@@ -162,6 +162,8 @@ function BeardLibPackageManager:LoadConfig(directory, config, mod, settings)
     local ingame = Global.level_data and Global.level_data.level_id ~= nil
     local inmenu = not ingame
 
+    local game = BeardLib:GetGame() or "pd2"
+
     local loading = {}
     for _, child in ipairs(config) do
         if type(child) == "table" then
@@ -173,7 +175,10 @@ function BeardLibPackageManager:LoadConfig(directory, config, mod, settings)
             if use_clbk and mod then
                 use_clbk = mod:StringToCallback(use_clbk) or nil
             end
-            if not use_clbk or use_clbk(path, typ) then
+
+            local c_game = child.game or config.game
+
+            if (not c_game or c_game == game) and (not use_clbk or use_clbk(path, typ)) then
                 if typ == UNIT_LOAD or typ == ADD then
                     self:LoadConfig(child.directory and Path:Combine(directory, child.directory) or directory, child, mod, {skip_use_clbk = true, temp = temp})
                 elseif BeardLibPackageManager.UNIT_SHORTCUTS[typ] then
@@ -222,7 +227,12 @@ function BeardLibPackageManager:LoadConfig(directory, config, mod, settings)
                     local dyn_load_menu = NotNil(child.load_in_menu, config.load_in_menu, false)
                     local dyn_load = NotNil(child.load, config.load, false)
 
-                    if (from_db and blt.asset_db.has_file(path, typ)) or (not from_db and FileIO:Exists(file_path_ext)) then
+                    local language
+                    if typ == "bnk" and from_db and not blt.asset_db.has_file(path, typ) then 
+                        language = "english" -- has_file requires language for localized soundbanks. As of U240.6, base game soundbanks are only in english.
+                    end
+                      
+                    if (from_db and blt.asset_db.has_file(path, typ, language and {language = language})) or (not from_db and FileIO:Exists(file_path_ext)) then
                         local load = force
                         if not load then
                             local force_if_not_loaded = NotNil(child.force_if_not_loaded, config.force_if_not_loaded, false)
@@ -244,6 +254,22 @@ function BeardLibPackageManager:LoadConfig(directory, config, mod, settings)
                                     Managers.File:AddFile(COOKED_PHYSICS_IDS, ids_path, CP_DEFAULT)
                                 end
                             end
+
+                            if typ == "bnk" and not DB:has(ids_ext, ids_path) then
+                              if blt.asset_db.register_custom_soundbank then
+                                  blt.asset_db.register_custom_soundbank(path)
+                              end
+                            end
+                            if typ == "stream" and not DB:has(ids_ext, ids_path) then
+                              if blt.asset_db.register_custom_streamed_wem then
+                                  local wem_id = child.wem_id or path:match("[^/]*$")
+
+                                  if wem_id then
+                                    blt.asset_db.register_custom_streamed_wem(wem_id, path)
+                                  end
+                              end
+                            end
+
                             if from_db then
                                 Managers.File:LoadFileFromDB(typ, path)
                             elseif script_data_type then
@@ -305,7 +331,7 @@ function BeardLibPackageManager:UnloadConfig(config)
         if type(child) == "table" then
             local typ = child._meta
             local path = child.path
-            if typ == "unit_load" or typ == "add" then
+            if typ == UNIT_LOAD or typ == ADD then
                 self:UnloadConfig(child)
             elseif BeardLibPackageManager.UNIT_SHORTCUTS[typ] then
                 local function unload(ids_ext, ids_path)
@@ -353,6 +379,15 @@ function BeardLibPackageManager:UnloadConfig(config)
                 end
             elseif typ and path then
                 path = Path:Normalize(path)
+                if typ == "bnk" and blt.asset_db.unregister_custom_soundbank then
+                  blt.asset_db.unregister_custom_soundbank(path)
+                end
+                if typ == "stream" and blt.asset_db.unregister_custom_streamed_wem then
+                  local wem_id = child.wem_id or path:match("[^/]*$")
+                  if wem_id then
+                    blt.asset_db.unregister_custom_streamed_wem(wem_id)
+                  end
+                end
                 local ids_ext = Idstring(self.EXT_CONVERT[typ] or typ)
                 local ids_path = Idstring(path)
                 if DB:has(ids_ext, ids_path) then
